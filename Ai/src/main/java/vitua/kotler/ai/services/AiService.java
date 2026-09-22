@@ -1,20 +1,29 @@
 package vitua.kotler.ai.services;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import jakarta.annotation.PostConstruct;
+import lombok.RequiredArgsConstructor;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.core.io.ClassPathResource;
 import org.springframework.http.*;
 import org.springframework.stereotype.Service;
+import org.springframework.util.StreamUtils;
 import org.springframework.web.client.RestTemplate;
 
-import java.util.HashMap;
-import java.util.List;
-import java.util.Map;
+import java.nio.charset.StandardCharsets;
+import java.util.*;
 
 /**
- * Вызов DeepSeek Chat Completions API (OpenAI-совместимый).
- * OpenRouter не используется.
+ * DeepSeek Chat Completions + tools (RAG/metrics/calculate) + structured final_answer.
+ * Точка замены модели: этот класс и env deepseek.*.
  */
 @Service
+@RequiredArgsConstructor
 public class AiService {
+
+    private final AiToolExecutor toolExecutor;
+    private final ObjectMapper objectMapper;
 
     @Value("${deepseek.api.url:https://api.deepseek.com/chat/completions}")
     private String apiUrl;
@@ -25,45 +34,248 @@ public class AiService {
     @Value("${deepseek.model:deepseek-chat}")
     private String model;
 
+    private String systemPrompt;
+    private List<Map<String, Object>> toolsSpec;
+
+    @PostConstruct
+    void init() throws Exception {
+        ClassPathResource res = new ClassPathResource("prompts/marketer-system.txt");
+        systemPrompt = StreamUtils.copyToString(res.getInputStream(), StandardCharsets.UTF_8);
+        toolsSpec = buildTools();
+    }
+
+    /** Обратная совместимость тестов / вызовов без userId. */
     public String processMessage(String userMessage) {
-        if (apiKey == null || apiKey.isBlank() || apiKey.startsWith("ВАШ_")) {
-            return "Не задан ключ DeepSeek. Укажите deepseek.api.key в application.properties "
-                    + "(ключ на https://platform.deepseek.com ).";
+        return processMessage(userMessage, null);
+    }
+
+    public String processMessage(String userMessage, Long userId) {
+        if (apiKey == null || apiKey.isBlank() || apiKey.startsWith("ВАШ_") || "test-key".equals(apiKey)) {
+            if ("test-key".equals(apiKey)) {
+                return formatFallback("Тестовый режим: ключ DeepSeek не задан.", userMessage);
+            }
+            return "Не задан ключ DeepSeek. Укажите DEEPSEEK_API_KEY.";
         }
 
-        RestTemplate restTemplate = new RestTemplate();
+        List<Map<String, Object>> messages = new ArrayList<>();
+        messages.add(Map.of("role", "system", "content", systemPrompt));
+        messages.add(Map.of("role", "user", "content", userMessage == null ? "" : userMessage));
 
+        RestTemplate restTemplate = new RestTemplate();
         HttpHeaders headers = new HttpHeaders();
         headers.setContentType(MediaType.APPLICATION_JSON);
         headers.setBearerAuth(apiKey.trim());
 
-        Map<String, Object> body = new HashMap<>();
-        body.put("model", model);
-        body.put("messages", List.of(
-                Map.of(
-                        "role", "system",
-                        "content", "Ты - ассистент по вопросам маркетинга. Ты обязан отвечать только на вопросы, связанные с: маркетингом, экономикой, бизнес-анализом, потребительским поведением, стратегическим планированием, рекламой, продажами. Если запрос не относится к этим темам — отвечай строго: <<Я не отвечаю на вопросы, не связанные с маркетингом.>>. И не предоставляй никакой другой информации."
-                ),
-                Map.of("role", "user", "content", userMessage == null ? "" : userMessage)
-        ));
-
-        HttpEntity<Map<String, Object>> request = new HttpEntity<>(body, headers);
-
         try {
-            ResponseEntity<Map> response = restTemplate.postForEntity(apiUrl, request, Map.class);
-            if (response.getBody() != null) {
-                var choices = (List<Map<String, Object>>) response.getBody().get("choices");
-                if (choices != null && !choices.isEmpty()) {
-                    Map<String, Object> message = (Map<String, Object>) choices.get(0).get("message");
-                    if (message != null && message.get("content") != null) {
-                        return String.valueOf(message.get("content"));
-                    }
+            for (int step = 0; step < 8; step++) {
+                Map<String, Object> body = new HashMap<>();
+                body.put("model", model);
+                body.put("messages", messages);
+                body.put("tools", toolsSpec);
+                body.put("tool_choice", "auto");
+
+                ResponseEntity<Map> response = restTemplate.postForEntity(
+                        apiUrl, new HttpEntity<>(body, headers), Map.class);
+                Map<?, ?> respBody = response.getBody();
+                if (respBody == null) {
+                    return "Ошибка: пустой ответ DeepSeek.";
                 }
+                List<?> choices = (List<?>) respBody.get("choices");
+                if (choices == null || choices.isEmpty()) {
+                    return "Ошибка: нет choices в ответе DeepSeek.";
+                }
+                Map<?, ?> choice = (Map<?, ?>) choices.get(0);
+                Map<?, ?> message = (Map<?, ?>) choice.get("message");
+                if (message == null) {
+                    return "Ошибка: нет message в ответе DeepSeek.";
+                }
+
+                Object toolCallsObj = message.get("tool_calls");
+                String content = message.get("content") == null ? null : String.valueOf(message.get("content"));
+
+                if (toolCallsObj instanceof List<?> toolCalls && !toolCalls.isEmpty()) {
+                    messages.add(assistantMessageWithTools(message));
+                    for (Object tcObj : toolCalls) {
+                        Map<?, ?> tc = (Map<?, ?>) tcObj;
+                        String id = String.valueOf(tc.get("id"));
+                        Map<?, ?> fn = (Map<?, ?>) tc.get("function");
+                        String name = fn == null ? "" : String.valueOf(fn.get("name"));
+                        String args = fn == null || fn.get("arguments") == null
+                                ? "{}" : String.valueOf(fn.get("arguments"));
+
+                        if ("final_answer".equals(name)) {
+                            return renderFinalAnswer(args);
+                        }
+                        String result = userId == null
+                                ? "{\"error\":\"user context missing\"}"
+                                : toolExecutor.execute(userId, name, args);
+                        Map<String, Object> toolMsg = new HashMap<>();
+                        toolMsg.put("role", "tool");
+                        toolMsg.put("tool_call_id", id);
+                        toolMsg.put("content", result);
+                        messages.add(toolMsg);
+                    }
+                    continue;
+                }
+
+                // Модель ответила текстом без tools — попросим final_answer ещё раз или вернём текст
+                if (content != null && !content.isBlank()) {
+                    return content;
+                }
+                return "Пустой ответ модели.";
             }
-            return "Ошибка при обработке ответа от DeepSeek API.";
+            return "Превышен лимит шагов tools. Уточните вопрос.";
         } catch (Exception e) {
             e.printStackTrace();
             return "Ошибка при обращении к DeepSeek API: " + e.getMessage();
         }
+    }
+
+    private Map<String, Object> assistantMessageWithTools(Map<?, ?> message) {
+        Map<String, Object> copy = new HashMap<>();
+        copy.put("role", "assistant");
+        if (message.get("content") != null) {
+            copy.put("content", message.get("content"));
+        }
+        copy.put("tool_calls", message.get("tool_calls"));
+        return copy;
+    }
+
+    private String renderFinalAnswer(String argsJson) {
+        try {
+            JsonNode root = objectMapper.readTree(argsJson);
+            StringBuilder sb = new StringBuilder();
+            String summary = root.path("summary").asText("");
+            String analysis = root.path("analysis").asText("");
+            if (!summary.isBlank()) {
+                sb.append(summary).append("\n\n");
+            }
+            if (!analysis.isBlank()) {
+                sb.append(analysis).append("\n\n");
+            }
+            JsonNode recs = root.path("recommendations");
+            if (recs.isArray() && !recs.isEmpty()) {
+                sb.append("Рекомендации:\n");
+                int i = 1;
+                for (JsonNode r : recs) {
+                    sb.append(i++).append(". [")
+                            .append(r.path("priority").asText("medium"))
+                            .append("] ")
+                            .append(r.path("action").asText(""))
+                            .append(" — ")
+                            .append(r.path("rationale").asText(""));
+                    if (!r.path("expected_effect").isNull() && !r.path("expected_effect").asText("").isBlank()) {
+                        sb.append(" (эффект: ").append(r.path("expected_effect").asText()).append(")");
+                    }
+                    sb.append("\n");
+                }
+                sb.append("\n");
+            }
+            JsonNode sources = root.path("data_sources");
+            if (sources.isArray() && !sources.isEmpty()) {
+                sb.append("Источники: ");
+                List<String> parts = new ArrayList<>();
+                for (JsonNode s : sources) {
+                    parts.add(s.path("type").asText() + ": " + s.path("reference").asText());
+                }
+                sb.append(String.join("; ", parts)).append("\n\n");
+            }
+            JsonNode questions = root.path("open_questions");
+            if (questions.isArray() && !questions.isEmpty()) {
+                sb.append("Уточнения:\n");
+                for (JsonNode q : questions) {
+                    sb.append("- ").append(q.asText()).append("\n");
+                }
+                sb.append("\n");
+            }
+            if (root.has("confidence")) {
+                sb.append("Уверенность: ").append(root.path("confidence").asDouble()).append("\n");
+            }
+            // сырой JSON для будущего UI (structured output)
+            sb.append("\n<!--kotler_structured\n").append(argsJson).append("\n-->");
+            return sb.toString().trim();
+        } catch (Exception e) {
+            return argsJson;
+        }
+    }
+
+    private String formatFallback(String note, String userMessage) {
+        return note + " Вопрос: " + (userMessage == null ? "" : userMessage);
+    }
+
+    private List<Map<String, Object>> buildTools() {
+        List<Map<String, Object>> tools = new ArrayList<>();
+        tools.add(fn("search_kb", "Поиск по базе знаний и сохранённым метрикам пользователя",
+                props(Map.of(
+                        "query", prop("string", "поисковый запрос"),
+                        "top_k", prop("integer", "сколько фрагментов вернуть")
+                ), List.of("query"))));
+        tools.add(fn("web_search", "Поиск внешней информации (может быть недоступен)",
+                props(Map.of("query", prop("string", "запрос")), List.of("query"))));
+        tools.add(fn("get_campaign_metrics", "Метрики кампаний из подключённой аналитики в БД",
+                props(Map.of(
+                        "campaign_id", prop("string", "id кампании или пусто"),
+                        "date_range", prop("string", "период, например last_7d")
+                ), List.of())));
+        tools.add(fn("calculate", "Точный расчёт выражения",
+                props(Map.of("expression", prop("string", "например (1000-200)/1000")), List.of("expression"))));
+        tools.add(fn("final_answer", "Финальный структурированный ответ пользователю",
+                finalAnswerParams()));
+        return tools;
+    }
+
+    private Map<String, Object> finalAnswerParams() {
+        Map<String, Object> recommendation = Map.of(
+                "type", "object",
+                "properties", Map.of(
+                        "action", Map.of("type", "string"),
+                        "priority", Map.of("type", "string", "enum", List.of("high", "medium", "low")),
+                        "rationale", Map.of("type", "string"),
+                        "expected_effect", Map.of("type", "string")
+                ),
+                "required", List.of("action", "priority", "rationale")
+        );
+        Map<String, Object> source = Map.of(
+                "type", "object",
+                "properties", Map.of(
+                        "type", Map.of("type", "string", "enum", List.of("kb", "web", "metrics", "assumption")),
+                        "reference", Map.of("type", "string")
+                ),
+                "required", List.of("type", "reference")
+        );
+        Map<String, Object> properties = new LinkedHashMap<>();
+        properties.put("summary", Map.of("type", "string"));
+        properties.put("analysis", Map.of("type", "string"));
+        properties.put("recommendations", Map.of("type", "array", "items", recommendation));
+        properties.put("data_sources", Map.of("type", "array", "items", source));
+        properties.put("open_questions", Map.of("type", "array", "items", Map.of("type", "string")));
+        properties.put("confidence", Map.of("type", "number"));
+        Map<String, Object> parameters = new LinkedHashMap<>();
+        parameters.put("type", "object");
+        parameters.put("properties", properties);
+        parameters.put("required", List.of("summary", "analysis", "recommendations", "data_sources", "open_questions", "confidence"));
+        return parameters;
+    }
+
+    private Map<String, Object> fn(String name, String description, Map<String, Object> parameters) {
+        Map<String, Object> function = new LinkedHashMap<>();
+        function.put("name", name);
+        function.put("description", description);
+        function.put("parameters", parameters);
+        return Map.of("type", "function", "function", function);
+    }
+
+    private Map<String, Object> props(Map<String, Object> properties, List<String> required) {
+        Map<String, Object> parameters = new LinkedHashMap<>();
+        parameters.put("type", "object");
+        parameters.put("properties", properties);
+        if (required != null && !required.isEmpty()) {
+            parameters.put("required", required);
+        }
+        return parameters;
+    }
+
+    private Map<String, Object> prop(String type, String description) {
+        return Map.of("type", type, "description", description);
     }
 }

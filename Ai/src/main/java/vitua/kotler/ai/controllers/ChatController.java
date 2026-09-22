@@ -202,7 +202,7 @@ public class ChatController {
 
         chatService.sendMessage(messageDto);
 
-        String aiText = aiService.processMessage(messageDto.getMessageText());
+        String aiText = aiService.processMessage(messageDto.getMessageText(), currentUserId);
 
         MessageDto aiMessage = new MessageDto();
         aiMessage.setChatId(chatId);

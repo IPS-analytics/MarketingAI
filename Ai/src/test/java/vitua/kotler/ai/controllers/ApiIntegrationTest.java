@@ -41,6 +41,7 @@ class ApiIntegrationTest {
 
     @BeforeEach
     void stubAi() {
+        when(aiService.processMessage(anyString(), org.mockito.ArgumentMatchers.any())).thenReturn("Ответ по маркетингу");
         when(aiService.processMessage(anyString())).thenReturn("Ответ по маркетингу");
     }
 
