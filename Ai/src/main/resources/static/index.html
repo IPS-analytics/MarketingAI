@@ -2051,8 +2051,8 @@ class Component extends DCLogic {
         thinking: m.role === "a" && m.typing && !m.text,
         typing: m.role === "a" && m.typing && !!m.text,
         style: m.role === "u"
-          ? "align-self:flex-end;max-width:min(82%,560px);background:var(--k-soft);color:var(--k-soft-fg);border-radius:14px 14px 4px 14px;padding:11px 14px;font-size:14px;line-height:1.55;animation:kRise 260ms cubic-bezier(.2,.8,.2,1) both"
-          : "align-self:flex-start;max-width:min(88%,620px);background:var(--k-card);border:1px solid var(--k-line);border-radius:14px 14px 14px 4px;padding:12px 15px;font-size:14px;line-height:1.6;box-shadow:var(--k-sh);animation:kRise 260ms cubic-bezier(.2,.8,.2,1) both",
+          ? "align-self:flex-end;max-width:min(82%,560px);background:var(--k-soft);color:var(--k-soft-fg);border-radius:14px 14px 4px 14px;padding:11px 14px;font-size:14px;line-height:1.55;white-space:pre-wrap;word-break:break-word;animation:kRise 260ms cubic-bezier(.2,.8,.2,1) both"
+          : "align-self:flex-start;max-width:min(88%,620px);background:var(--k-card);border:1px solid var(--k-line);border-radius:14px 14px 14px 4px;padding:12px 15px;font-size:14px;line-height:1.6;white-space:pre-wrap;word-break:break-word;box-shadow:var(--k-sh);animation:kRise 260ms cubic-bezier(.2,.8,.2,1) both",
         key: i
       })),
       clear: () => this.setState((s) => ({ chat: Object.assign({}, s.chat, { [s.view]: [] }) }))

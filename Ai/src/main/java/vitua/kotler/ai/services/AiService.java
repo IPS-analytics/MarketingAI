@@ -145,57 +145,69 @@ public class AiService {
         try {
             JsonNode root = objectMapper.readTree(argsJson);
             StringBuilder sb = new StringBuilder();
-            String summary = root.path("summary").asText("");
-            String analysis = root.path("analysis").asText("");
+
+            String summary = root.path("summary").asText("").trim();
             if (!summary.isBlank()) {
-                sb.append(summary).append("\n\n");
+                sb.append("Кратко\n").append(summary).append("\n\n");
             }
+
+            String analysis = root.path("analysis").asText("").trim();
             if (!analysis.isBlank()) {
-                sb.append(analysis).append("\n\n");
+                sb.append("Анализ\n").append(analysis).append("\n\n");
             }
+
             JsonNode recs = root.path("recommendations");
             if (recs.isArray() && !recs.isEmpty()) {
-                sb.append("Рекомендации:\n");
+                sb.append("Рекомендации\n");
                 int i = 1;
                 for (JsonNode r : recs) {
-                    sb.append(i++).append(". [")
-                            .append(r.path("priority").asText("medium"))
-                            .append("] ")
-                            .append(r.path("action").asText(""))
-                            .append(" — ")
-                            .append(r.path("rationale").asText(""));
-                    if (!r.path("expected_effect").isNull() && !r.path("expected_effect").asText("").isBlank()) {
-                        sb.append(" (эффект: ").append(r.path("expected_effect").asText()).append(")");
+                    String priority = switch (r.path("priority").asText("medium")) {
+                        case "high" -> "высокий";
+                        case "low" -> "низкий";
+                        default -> "средний";
+                    };
+                    sb.append(i++).append(". [").append(priority).append("]\n");
+                    sb.append("   Действие: ").append(r.path("action").asText("").trim()).append("\n");
+                    sb.append("   Почему: ").append(r.path("rationale").asText("").trim()).append("\n");
+                    String effect = r.path("expected_effect").asText("").trim();
+                    if (!effect.isBlank() && !"null".equalsIgnoreCase(effect)) {
+                        sb.append("   Эффект: ").append(effect).append("\n");
                     }
                     sb.append("\n");
                 }
-                sb.append("\n");
             }
+
             JsonNode sources = root.path("data_sources");
             if (sources.isArray() && !sources.isEmpty()) {
-                sb.append("Источники: ");
-                List<String> parts = new ArrayList<>();
+                sb.append("Источники данных\n");
                 for (JsonNode s : sources) {
-                    parts.add(s.path("type").asText() + ": " + s.path("reference").asText());
-                }
-                sb.append(String.join("; ", parts)).append("\n\n");
-            }
-            JsonNode questions = root.path("open_questions");
-            if (questions.isArray() && !questions.isEmpty()) {
-                sb.append("Уточнения:\n");
-                for (JsonNode q : questions) {
-                    sb.append("- ").append(q.asText()).append("\n");
+                    sb.append("• ")
+                            .append(s.path("type").asText(""))
+                            .append(" — ")
+                            .append(s.path("reference").asText(""))
+                            .append("\n");
                 }
                 sb.append("\n");
             }
-            if (root.has("confidence")) {
-                sb.append("Уверенность: ").append(root.path("confidence").asDouble()).append("\n");
+
+            JsonNode questions = root.path("open_questions");
+            if (questions.isArray() && !questions.isEmpty()) {
+                sb.append("Что уточнить\n");
+                for (JsonNode q : questions) {
+                    String t = q.asText("").trim();
+                    if (!t.isBlank()) sb.append("• ").append(t).append("\n");
+                }
+                sb.append("\n");
             }
-            // сырой JSON для будущего UI (structured output)
-            sb.append("\n<!--kotler_structured\n").append(argsJson).append("\n-->");
+
+            if (root.has("confidence") && !root.path("confidence").isNull()) {
+                double c = root.path("confidence").asDouble();
+                sb.append("Уверенность: ").append(String.format(java.util.Locale.US, "%.0f%%", c * 100));
+            }
+
             return sb.toString().trim();
         } catch (Exception e) {
-            return argsJson;
+            return "Не удалось разобрать структурированный ответ. Попробуйте переформулировать вопрос.";
         }
     }
 
