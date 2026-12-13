@@ -6,9 +6,8 @@
 (function () {
   if (window.KOTLER_API_BASE) return;
   var host = (typeof location !== "undefined" && location.hostname) || "";
-  var sameOrigin =
-    host === "localhost" ||
-    host === "127.0.0.1" ||
-    /\.onrender\.com$/i.test(host);
+  // На чужой API ходит только UI со статического хостинга (Vercel).
+  // Во всех остальных случаях (localhost, Render, Cloudflare Tunnel) UI отдаёт сам Spring.
+  var sameOrigin = !/\.vercel\.app$/i.test(host);
   window.KOTLER_API_BASE = sameOrigin ? "" : "https://kotler-api.onrender.com";
 })();
