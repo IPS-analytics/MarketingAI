@@ -1,0 +1,36 @@
+# Render Blueprint: API (Docker) + Postgres.
+# Dashboard → New → Blueprint → выбрать этот репозиторий.
+# Секреты (sync: false) Render спросит при создании.
+databases:
+  - name: kotler-db
+    databaseName: kotlerdb
+    user: kotler
+    plan: free        # бесплатная БД Render удаляется примерно через 30 дней
+    ipAllowList: []   # только внутренняя сеть Render, снаружи БД недоступна
+
+services:
+  - type: web
+    name: kotler-api
+    runtime: docker
+    rootDir: Ai
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    plan: free
+    healthCheckPath: /
+    envVars:
+      - key: DB_HOST
+        fromDatabase: { name: kotler-db, property: host }
+      - key: DB_PORT
+        fromDatabase: { name: kotler-db, property: port }
+      - key: DB_NAME
+        fromDatabase: { name: kotler-db, property: database }
+      - key: POSTGRES_USER
+        fromDatabase: { name: kotler-db, property: user }
+      - key: POSTGRES_PASSWORD
+        fromDatabase: { name: kotler-db, property: password }
+      - key: TOKEN_SIGNING_KEY
+        generateValue: true
+      - key: DEEPSEEK_API_KEY
+        sync: false
+      - key: DEEPSEEK_MODEL
+        value: deepseek-chat
